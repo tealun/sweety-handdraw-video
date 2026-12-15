@@ -37,7 +37,8 @@ def check_record(record_path, required, dependency_hash, style_hash=None):
             raise ValueError('Image has no completed art-direction review: '+str(source))
         if entry.get('sha256')!=digest(resolve_asset(source)):
             raise ValueError('Image changed after art-direction review: '+str(source))
-        if entry.get('method') not in ('generated_under_guidance','composed_with_verified_layers'):
+        # library_reuse: an approved image from the local library (asset_library.py), reviewed again for this film.
+        if entry.get('method') not in ('generated_under_guidance','composed_with_verified_layers','library_reuse'):
             raise ValueError('Image lacks a supported guided-generation/composition method')
         regions=entry.get('approved_crops')
         if regions is not None and (crop is None or list(crop) not in regions):
@@ -58,6 +59,8 @@ def verify_art_direction(root, manifest):
     from style_choice import verify_style
     from drawing_contract import verify_drawing_plans
     style_review = verify_style(root)
+    if manifest.get('drawing', {}).get('mode', 'draw') != style_review['drawing_mode']:
+        raise ValueError(f'job.json drawing.mode must follow the chosen style: set "drawing": {{"mode": "{style_review["drawing_mode"]}"}}')
     drawing_review = verify_drawing_plans(root, manifest, style_review)
     design_path=root/manifest.get('design_file','design.json')
     if not design_path.is_file():
@@ -68,6 +71,15 @@ def verify_art_direction(root, manifest):
         raise ValueError('Narrative route requires a model decision, reason and director review')
     if route['decision']!='default_life_concept' and not route.get('director_plan'):
         raise ValueError('A non-default narrative requires an omniailab director plan')
+    from presentation import validate_presentation
+    if not design.get('presentation'):
+        raise ValueError('design.json needs presentation.mode (picture_book|focus_diagram|dense_infographic|accumulating_board|step_sequence|narrative_comic) and reason — director density, not a user option')
+    presentation = validate_presentation(design['presentation'], 'design.json')
+    from composition import check_presentation_match
+    from storyboard_lint import load as load_storyboard
+    board = load_storyboard(root, manifest)
+    if board is not None:
+        check_presentation_match(presentation, board)
     dependency=PACKAGE/'dependencies/sweety-image-art-direction/GUIDE.md'
     if not dependency.is_file():
         raise ValueError('Mandatory sweety-image-art-direction dependency is missing')
@@ -76,6 +88,14 @@ def verify_art_direction(root, manifest):
     if not reference:
         raise ValueError('All images require an art_direction.record before build')
     count=check_record(root/reference,image_inputs(manifest,root),dependency_hash,style_review['resolved_sha256'])
+    # A serious, adult film's prompts must not ask the image model for baby-schema features (style_fit.CUTE).
+    import style_fit
+    record=json.loads((root/reference).read_text())
+    resolved=json.loads((root/'style/resolved.json').read_text())
+    prompts=[(entry.get('prompt_file'),((root/reference).parent/entry['prompt_file']).read_text()) for entry in record['images'] if entry.get('prompt_file')]
+    cute=style_fit.check_prompts(resolved,prompts)
+    if cute:
+        raise ValueError('Image prompts ask for childlike features in an adult film: '+', '.join(f'{name} ({word})' for name,word in cute))
     hand=manifest.get('hand',{})
     if not hand.get('source'):
         catalog=json.loads((PACKAGE/'assets/hands/catalog.json').read_text())
@@ -84,7 +104,7 @@ def verify_art_direction(root, manifest):
         if profile is None:
             raise ValueError('Unknown hand preset: '+identity)
         count+=check_record(PACKAGE/'assets/hands/art-direction.json',[(PACKAGE/'assets/hands'/profile['source'],None)],dependency_hash)
-    return {'dependency_sha256':dependency_hash,'reviewed_image_uses':count, 'style':style_review, 'drawing_plan':drawing_review}
+    return {'dependency_sha256':dependency_hash,'reviewed_image_uses':count, 'style':style_review, 'drawing_plan':drawing_review, 'presentation':presentation}
 
 
 def bind_evidence(record_path):
